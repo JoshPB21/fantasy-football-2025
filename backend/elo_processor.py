@@ -17,6 +17,10 @@ import requests
 import json
 import re
 from elo_engine import EloEngine, GameResult, TeamAdjustments
+from elo_2024_actual_data import (
+    ELO_2024_FINAL, get_2024_elo_data, calculate_2025_carryover_ratings,
+    get_calibrated_preseason_adjustments, analyze_prediction_accuracy
+)
 
 
 class EloDataProcessor:
@@ -208,7 +212,9 @@ class EloDataProcessor:
     def initialize_season(self, 
                          season: int = 2025, 
                          historical_results_path: Optional[str] = None,
-                         preseason_adjustments: Optional[Dict[str, Dict[str, float]]] = None):
+                         preseason_adjustments: Optional[Dict[str, Dict[str, float]]] = None,
+                         use_2024_carryover: bool = True,
+                         use_calibrated_adjustments: bool = True):
         """
         Initialize the Elo system for a new season.
         
@@ -216,6 +222,8 @@ class EloDataProcessor:
             season: Year of the season
             historical_results_path: Path to historical results CSV
             preseason_adjustments: Dict of {team: {adjustment_type: value}}
+            use_2024_carryover: Use actual 2024 ELO results as baseline
+            use_calibrated_adjustments: Use calibrated preseason adjustments based on 2024 results
         """
         # Process historical results to set initial ratings
         if historical_results_path:
@@ -227,8 +235,26 @@ class EloDataProcessor:
             for game in historical_games:
                 self.elo_engine.update_ratings(game)
         
-        # Regress ratings for new season
-        self.elo_engine.regress_ratings_new_season(season)
+        # Use 2024 carryover ratings as baseline if available
+        if use_2024_carryover and season == 2025:
+            carryover_ratings = calculate_2025_carryover_ratings(
+                carryover_factor=self.elo_engine.carryover,
+                league_mean=self.elo_engine.base_rating
+            )
+            
+            # Set carryover ratings
+            for team, rating in carryover_ratings.items():
+                self.elo_engine.ratings[team] = rating
+            
+            print(f"Applied 2024 carryover ratings for {len(carryover_ratings)} teams")
+        else:
+            # Regress ratings for new season (standard approach)
+            self.elo_engine.regress_ratings_new_season(season)
+        
+        # Use calibrated preseason adjustments if requested
+        if use_calibrated_adjustments and not preseason_adjustments:
+            preseason_adjustments = get_calibrated_preseason_adjustments()
+            print("Using calibrated preseason adjustments based on 2024 results")
         
         # Apply preseason adjustments
         if preseason_adjustments:
@@ -487,6 +513,103 @@ class EloDataProcessor:
         
         if 'qb_ratings' in data:
             self.qb_ratings.update(data['qb_ratings'])
+    
+    def compare_to_2024_actuals(self) -> Dict[str, any]:
+        """
+        Compare current ELO ratings to 2024 actual final results.
+        
+        Returns:
+            Comprehensive comparison analysis
+        """
+        current_ratings = {team: self.elo_engine.get_team_rating(team) 
+                          for team in self.elo_engine.ratings.keys()}
+        
+        analysis = analyze_prediction_accuracy(current_ratings)
+        
+        # Add 2024 context
+        analysis['2024_context'] = {
+            'league_average_2024': sum(ELO_2024_FINAL.values()) / len(ELO_2024_FINAL),
+            'rating_range_2024': {
+                'max': max(ELO_2024_FINAL.values()),
+                'min': min(ELO_2024_FINAL.values()),
+                'spread': max(ELO_2024_FINAL.values()) - min(ELO_2024_FINAL.values())
+            },
+            'playoff_teams_avg': sum(rating for team, rating in ELO_2024_FINAL.items() 
+                                   if get_2024_elo_data().set_index('Team').loc[team, 'Playoff_2024']) / 14,
+            'non_playoff_teams_avg': sum(rating for team, rating in ELO_2024_FINAL.items() 
+                                       if not get_2024_elo_data().set_index('Team').loc[team, 'Playoff_2024']) / 18
+        }
+        
+        return analysis
+    
+    def get_calibration_report(self) -> pd.DataFrame:
+        """
+        Generate a detailed calibration report comparing predictions to 2024 actuals.
+        
+        Returns:
+            DataFrame with calibration metrics by team
+        """
+        comparison = self.compare_to_2024_actuals()
+        df_2024 = get_2024_elo_data().set_index('Team')
+        
+        calibration_data = []
+        for team, data in comparison['rating_differences'].items():
+            team_2024_info = df_2024.loc[team] if team in df_2024.index else None
+            
+            calibration_data.append({
+                'Team': team,
+                'Current_Rating': data['predicted'],
+                'Actual_2024_Final': data['actual_2024'],
+                'Rating_Difference': data['difference'],
+                'Abs_Difference': data['abs_difference'],
+                'Wins_2024': team_2024_info['Wins_2024'] if team_2024_info is not None else 0,
+                'Made_Playoffs': team_2024_info['Playoff_2024'] if team_2024_info is not None else False,
+                'Prediction_Quality': self._classify_prediction_quality(data['abs_difference']),
+                'Direction': 'Overestimated' if data['difference'] > 0 else 'Underestimated' if data['difference'] < 0 else 'Exact'
+            })
+        
+        df = pd.DataFrame(calibration_data)
+        return df.sort_values('Abs_Difference', ascending=False)
+    
+    def _classify_prediction_quality(self, abs_difference: float) -> str:
+        """Classify prediction quality based on absolute difference"""
+        if abs_difference <= 20:
+            return 'Excellent'
+        elif abs_difference <= 40:
+            return 'Good'
+        elif abs_difference <= 60:
+            return 'Fair'
+        elif abs_difference <= 80:
+            return 'Poor'
+        else:
+            return 'Very Poor'
+    
+    def get_2024_vs_current_comparison(self) -> pd.DataFrame:
+        """
+        Get side-by-side comparison of current ratings vs 2024 final ratings.
+        
+        Returns:
+            DataFrame with both rating systems
+        """
+        current_rankings = self.elo_engine.get_power_rankings()
+        df_2024 = get_2024_elo_data()
+        
+        # Merge the dataframes
+        comparison = current_rankings.merge(
+            df_2024[['Team', 'Elo_2024_Final', 'Wins_2024', 'Playoff_2024']], 
+            on='Team', 
+            how='left'
+        )
+        
+        # Add useful comparisons
+        comparison['Rating_Change'] = comparison['Elo_Rating'] - comparison['Elo_2024_Final']
+        comparison['Rank_2024'] = comparison['Elo_2024_Final'].rank(method='dense', ascending=False).astype(int)
+        comparison['Rank_Change'] = comparison['Rank_2024'] - comparison['Rank']
+        
+        # Sort by current ranking
+        comparison = comparison.sort_values('Rank')
+        
+        return comparison
 
 
 # Example usage and testing

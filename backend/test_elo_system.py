@@ -11,6 +11,10 @@ sys.path.append(os.path.dirname(__file__))
 
 from elo_engine import EloEngine, GameResult, TeamAdjustments
 from elo_processor import EloDataProcessor
+from elo_2024_actual_data import (
+    ELO_2024_FINAL, get_2024_elo_data, calculate_2025_carryover_ratings,
+    get_calibrated_preseason_adjustments, analyze_prediction_accuracy
+)
 import unittest
 import pandas as pd
 import numpy as np
@@ -383,6 +387,190 @@ class TestIntegration(unittest.TestCase):
         os.unlink(temp_file)
 
 
+class Test2024Calibration(unittest.TestCase):
+    """Test cases for 2024 calibration and validation data"""
+    
+    def setUp(self):
+        """Set up test fixtures"""
+        self.processor = EloDataProcessor()
+        
+        # Initialize with 2024 carryover
+        self.processor.initialize_season(
+            2025,
+            use_2024_carryover=True,
+            use_calibrated_adjustments=True
+        )
+    
+    def test_2024_data_availability(self):
+        """Test that 2024 final ELO data is available and complete"""
+        self.assertEqual(len(ELO_2024_FINAL), 32)  # All NFL teams
+        
+        # Check expected teams are present
+        expected_teams = ['PHI', 'KC', 'BUF', 'BAL', 'DET']
+        for team in expected_teams:
+            self.assertIn(team, ELO_2024_FINAL)
+        
+        # Check rating ranges are reasonable
+        max_rating = max(ELO_2024_FINAL.values())
+        min_rating = min(ELO_2024_FINAL.values())
+        
+        self.assertGreater(max_rating, 1600)  # Top teams should be > 1600
+        self.assertLess(min_rating, 1400)    # Bottom teams should be < 1400
+        self.assertGreater(max_rating - min_rating, 300)  # Reasonable spread
+    
+    def test_2024_dataframe_structure(self):
+        """Test 2024 data DataFrame structure"""
+        df_2024 = get_2024_elo_data()
+        
+        # Check structure
+        self.assertEqual(len(df_2024), 32)
+        self.assertIn('Team', df_2024.columns)
+        self.assertIn('Elo_2024_Final', df_2024.columns)
+        self.assertIn('Playoff_2024', df_2024.columns)
+        self.assertIn('Wins_2024', df_2024.columns)
+        
+        # Check data types
+        self.assertTrue(df_2024['Elo_2024_Final'].dtype in [np.float64, np.int64])
+        self.assertTrue(df_2024['Playoff_2024'].dtype == bool)
+        
+        # Check sorting
+        elo_ratings = df_2024['Elo_2024_Final'].values
+        self.assertTrue(all(elo_ratings[i] >= elo_ratings[i+1] for i in range(len(elo_ratings)-1)))
+    
+    def test_carryover_calculation(self):
+        """Test 2025 carryover rating calculation"""
+        carryover_ratings = calculate_2025_carryover_ratings(carryover_factor=0.6)
+        
+        # Check all teams present
+        self.assertEqual(len(carryover_ratings), 32)
+        
+        # Check that carryover moved ratings toward 1500
+        for team, carryover_rating in carryover_ratings.items():
+            original_2024 = ELO_2024_FINAL[team]
+            
+            if original_2024 > 1500:
+                self.assertLess(carryover_rating, original_2024)  # Should decrease
+                self.assertGreater(carryover_rating, 1500)       # But stay above mean
+            elif original_2024 < 1500:
+                self.assertGreater(carryover_rating, original_2024)  # Should increase  
+                self.assertLess(carryover_rating, 1500)             # But stay below mean
+            else:
+                self.assertAlmostEqual(carryover_rating, 1500)      # Should stay at mean
+    
+    def test_calibrated_adjustments(self):
+        """Test calibrated preseason adjustments"""
+        adjustments = get_calibrated_preseason_adjustments()
+        
+        # Should have adjustments for most teams
+        self.assertGreater(len(adjustments), 25)
+        
+        # Check specific teams have reasonable adjustments
+        # Champions should have positive adjustments
+        if 'KC' in adjustments:
+            kc_total = sum(adjustments['KC'].values())
+            self.assertGreater(kc_total, 50)  # Super Bowl champs should get big boost
+        
+        if 'PHI' in adjustments:
+            phi_total = sum(adjustments['PHI'].values())
+            self.assertGreater(phi_total, 40)  # NFC champs should get boost
+        
+        # Bad teams should have penalties or small boosts
+        if 'NE' in adjustments:
+            ne_total = sum(adjustments['NE'].values())
+            self.assertLess(ne_total, 20)  # Patriots should get penalty or small boost
+    
+    def test_comparison_analysis(self):
+        """Test comparison analysis functionality"""
+        # Get current ratings
+        current_ratings = {team: self.processor.elo_engine.get_team_rating(team) 
+                          for team in self.processor.elo_engine.ratings.keys()}
+        
+        analysis = analyze_prediction_accuracy(current_ratings)
+        
+        # Check analysis structure
+        self.assertIn('rating_differences', analysis)
+        self.assertIn('rmse', analysis)
+        self.assertIn('biggest_misses', analysis)
+        self.assertIn('systematic_biases', analysis)
+        
+        # Check RMSE is reasonable (should be improved with calibration)
+        self.assertIsInstance(analysis['rmse'], float)
+        self.assertGreater(analysis['rmse'], 0)
+        self.assertLess(analysis['rmse'], 200)  # Should be reasonable
+        
+        # Check biggest misses are identified
+        self.assertGreater(len(analysis['biggest_misses']), 0)
+        self.assertLessEqual(len(analysis['biggest_misses']), 10)
+    
+    def test_calibration_report(self):
+        """Test calibration report generation"""
+        calibration_report = self.processor.get_calibration_report()
+        
+        # Check DataFrame structure
+        self.assertIsInstance(calibration_report, pd.DataFrame)
+        self.assertEqual(len(calibration_report), 32)
+        
+        # Check required columns
+        required_columns = ['Team', 'Current_Rating', 'Actual_2024_Final', 
+                           'Rating_Difference', 'Prediction_Quality']
+        for col in required_columns:
+            self.assertIn(col, calibration_report.columns)
+        
+        # Check prediction quality categories
+        valid_qualities = {'Excellent', 'Good', 'Fair', 'Poor', 'Very Poor'}
+        for quality in calibration_report['Prediction_Quality']:
+            self.assertIn(quality, valid_qualities)
+    
+    def test_2024_vs_current_comparison(self):
+        """Test side-by-side comparison functionality"""
+        comparison = self.processor.get_2024_vs_current_comparison()
+        
+        # Check DataFrame structure
+        self.assertIsInstance(comparison, pd.DataFrame)
+        self.assertEqual(len(comparison), 32)
+        
+        # Check required columns
+        required_columns = ['Team', 'Elo_Rating', 'Elo_2024_Final', 
+                           'Rating_Change', 'Rank', 'Rank_2024']
+        for col in required_columns:
+            self.assertIn(col, comparison.columns)
+        
+        # Check that rating changes are calculated correctly
+        for _, row in comparison.head().iterrows():
+            expected_change = row['Elo_Rating'] - row['Elo_2024_Final']
+            self.assertAlmostEqual(row['Rating_Change'], expected_change, places=1)
+    
+    def test_season_initialization_with_calibration(self):
+        """Test season initialization with 2024 calibration"""
+        processor = EloDataProcessor()
+        
+        # Initialize with calibration
+        processor.initialize_season(
+            2025,
+            use_2024_carryover=True,
+            use_calibrated_adjustments=True
+        )
+        
+        # Check that ratings are different from base 1500
+        base_count = sum(1 for rating in processor.elo_engine.ratings.values() 
+                        if abs(rating - 1500) < 1)
+        self.assertLess(base_count, 5)  # Most teams should have adjusted ratings
+        
+        # Check that top 2024 teams have high ratings
+        phi_rating = processor.elo_engine.get_team_rating('PHI')
+        kc_rating = processor.elo_engine.get_team_rating('KC')
+        
+        self.assertGreater(phi_rating, 1600)  # Eagles should be highly rated
+        self.assertGreater(kc_rating, 1600)   # Chiefs should be highly rated
+        
+        # Check that bottom 2024 teams have lower ratings  
+        ten_rating = processor.elo_engine.get_team_rating('TEN')
+        ne_rating = processor.elo_engine.get_team_rating('NE')
+        
+        self.assertLess(ten_rating, 1450)   # Titans should be lowly rated
+        self.assertLess(ne_rating, 1450)    # Patriots should be lowly rated
+
+
 def run_elo_tests():
     """Run all ELO system tests"""
     print("Running ELO System Tests...")
@@ -396,6 +584,7 @@ def run_elo_tests():
     suite.addTests(loader.loadTestsFromTestCase(TestEloEngine))
     suite.addTests(loader.loadTestsFromTestCase(TestEloProcessor))
     suite.addTests(loader.loadTestsFromTestCase(TestIntegration))
+    suite.addTests(loader.loadTestsFromTestCase(Test2024Calibration))
     
     # Run tests
     runner = unittest.TextTestRunner(verbosity=2)

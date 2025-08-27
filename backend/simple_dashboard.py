@@ -3470,20 +3470,12 @@ elif page == "ELO Ratings":
         # Initialize ELO processor
         if 'elo_processor' not in st.session_state:
             st.session_state.elo_processor = EloDataProcessor()
-            # Initialize with sample preseason adjustments
-            preseason_adjustments = {
-                'KC': {'QB': 50, 'HC': 15, 'OL': 5},      # Chiefs - elite QB, coaching
-                'BUF': {'QB': 45, 'WR': 10, 'DEF': 8},    # Bills - top QB, weapons
-                'SF': {'QB': 40, 'HC': 12, 'RB': -5},     # 49ers - solid overall
-                'DAL': {'QB': 35, 'WR': 15, 'OL': -5},    # Cowboys - weapons, line issues
-                'MIA': {'QB': 30, 'WR': 12, 'OL': -8},    # Dolphins - QB/line questions
-                'PHI': {'QB': 35, 'WR': 10, 'DEF': 5},    # Eagles - balanced
-                'DET': {'QB': 40, 'OFF': 12, 'DEF': 8},   # Lions - explosive offense
-                'BAL': {'QB': 45, 'RB': 10, 'DEF': 5},    # Ravens - dual threat QB
-                'NE': {'QB': -30, 'HC': 8, 'DEF': 5},     # Patriots - QB downgrade
-                'NYJ': {'QB': 25, 'WR': 15, 'DEF': 10}    # Jets - Rodgers questions
-            }
-            st.session_state.elo_processor.initialize_season(2025, preseason_adjustments=preseason_adjustments)
+            # Initialize with 2024 carryover and calibrated adjustments
+            st.session_state.elo_processor.initialize_season(
+                2025, 
+                use_2024_carryover=True,
+                use_calibrated_adjustments=True
+            )
         
         processor = st.session_state.elo_processor
         elo_engine = processor.elo_engine
@@ -3504,11 +3496,12 @@ elif page == "ELO Ratings":
             elo_engine.hfa = hfa
         
         # Main ELO tabs
-        elo_tab1, elo_tab2, elo_tab3, elo_tab4 = st.tabs([
+        elo_tab1, elo_tab2, elo_tab3, elo_tab4, elo_tab5 = st.tabs([
             "🏆 Power Rankings", 
             "🎯 Game Predictions", 
             "🛡️ Survivor Pool", 
-            "📊 ELO Analysis"
+            "📊 ELO Analysis",
+            "🔄 2024 Calibration"
         ])
         
         with elo_tab1:
@@ -3826,6 +3819,253 @@ elif page == "ELO Ratings":
                 }),
                 use_container_width=True
             )
+        
+        with elo_tab5:
+            st.subheader("🔄 2024 Season Calibration Analysis")
+            st.caption("Compare current ELO system to actual 2024 NFL results")
+            
+            # Calibration controls
+            cal_col1, cal_col2 = st.columns(2)
+            with cal_col1:
+                show_detailed_analysis = st.checkbox("Show Detailed Analysis", value=True)
+            with cal_col2:
+                filter_quality = st.selectbox(
+                    "Filter by Prediction Quality:",
+                    ["All", "Excellent", "Good", "Fair", "Poor", "Very Poor"]
+                )
+            
+            if st.button("Generate 2024 Calibration Report", type="primary"):
+                with st.spinner("Analyzing prediction accuracy against 2024 results..."):
+                    try:
+                        # Get calibration data
+                        calibration_report = processor.get_calibration_report()
+                        comparison_analysis = processor.compare_to_2024_actuals()
+                        side_by_side = processor.get_2024_vs_current_comparison()
+                        
+                        # Filter by quality if requested
+                        if filter_quality != "All":
+                            calibration_report = calibration_report[
+                                calibration_report['Prediction_Quality'] == filter_quality
+                            ]
+                        
+                        # Summary metrics
+                        st.subheader("📊 Calibration Summary")
+                        col1, col2, col3, col4 = st.columns(4)
+                        
+                        with col1:
+                            rmse = comparison_analysis['rmse']
+                            st.metric("RMSE", f"{rmse:.1f}", "Lower is better")
+                        
+                        with col2:
+                            mean_bias = comparison_analysis['systematic_biases']['mean_bias']
+                            st.metric("Mean Bias", f"{mean_bias:+.1f}", 
+                                    "Positive = overestimate")
+                        
+                        with col3:
+                            excellent_count = len(calibration_report[
+                                calibration_report['Prediction_Quality'] == 'Excellent'
+                            ]) if filter_quality == "All" else len(calibration_report)
+                            st.metric("Excellent Predictions", excellent_count)
+                        
+                        with col4:
+                            playoff_accuracy = sum(
+                                1 for _, row in calibration_report.iterrows()
+                                if (row['Current_Rating'] > 1550) == row['Made_Playoffs']
+                            ) / len(calibration_report) if len(calibration_report) > 0 else 0
+                            st.metric("Playoff Prediction Accuracy", f"{playoff_accuracy:.1%}")
+                        
+                        # Side-by-side comparison
+                        st.subheader("🏆 Current vs 2024 Final Rankings")
+                        
+                        # Color coding function for rating differences
+                        def color_rating_difference(val):
+                            if pd.isna(val):
+                                return ''
+                            if val > 50:
+                                return 'background-color: #ffcccc'  # Light red for overestimates
+                            elif val > 20:
+                                return 'background-color: #ffe6cc'  # Light orange
+                            elif val < -50:
+                                return 'background-color: #ccffcc'  # Light green for underestimates
+                            elif val < -20:
+                                return 'background-color: #e6ffcc'  # Light yellow-green
+                            else:
+                                return 'background-color: #f0f0f0'  # Light gray for accurate
+                        
+                        display_comparison = side_by_side[[
+                            'Rank', 'Team', 'Elo_Rating', 'Rank_2024', 'Elo_2024_Final', 
+                            'Rating_Change', 'Rank_Change', 'Wins_2024', 'Playoff_2024'
+                        ]].copy()
+                        
+                        styled_comparison = display_comparison.style.format({
+                            'Elo_Rating': '{:.1f}',
+                            'Elo_2024_Final': '{:.1f}',
+                            'Rating_Change': '{:+.1f}',
+                            'Rank_Change': lambda x: f'{x:+d}' if pd.notna(x) else ''
+                        }).applymap(color_rating_difference, subset=['Rating_Change'])
+                        
+                        st.dataframe(styled_comparison, use_container_width=True, height=600)
+                        
+                        # Detailed calibration report
+                        if show_detailed_analysis:
+                            st.subheader("📋 Detailed Calibration Report")
+                            
+                            # Color code prediction quality
+                            def color_quality(val):
+                                colors = {
+                                    'Excellent': 'background-color: #d4edda',
+                                    'Good': 'background-color: #d1ecf1', 
+                                    'Fair': 'background-color: #fff3cd',
+                                    'Poor': 'background-color: #f8d7da',
+                                    'Very Poor': 'background-color: #f5c6cb'
+                                }
+                                return colors.get(val, '')
+                            
+                            styled_calibration = calibration_report.style.format({
+                                'Current_Rating': '{:.1f}',
+                                'Actual_2024_Final': '{:.1f}',
+                                'Rating_Difference': '{:+.1f}',
+                                'Abs_Difference': '{:.1f}'
+                            }).applymap(color_quality, subset=['Prediction_Quality'])
+                            
+                            st.dataframe(styled_calibration, use_container_width=True, height=400)
+                            
+                            # Analysis insights
+                            st.subheader("🔍 Key Insights")
+                            
+                            insight_col1, insight_col2 = st.columns(2)
+                            
+                            with insight_col1:
+                                st.markdown("**📈 Biggest Overestimates** (We rated too high)")
+                                overestimates = comparison_analysis['biggest_misses'][:5]
+                                for miss in overestimates:
+                                    if miss['miss'] > 0:  # Overestimate
+                                        st.write(f"• **{miss['team']}**: {miss['predicted']:.1f} vs {miss['actual']:.1f} ({miss['miss']:+.1f})")
+                                
+                                st.markdown("**🎯 Most Accurate Predictions**")
+                                accurate = comparison_analysis['most_accurate'][:5]
+                                for acc in accurate:
+                                    st.write(f"• **{acc['team']}**: {acc['predicted']:.1f} vs {acc['actual']:.1f} ({acc['difference']:+.1f})")
+                            
+                            with insight_col2:
+                                st.markdown("**📉 Biggest Underestimates** (We rated too low)")
+                                underestimates = [miss for miss in comparison_analysis['biggest_misses'] if miss['miss'] < 0][:5]
+                                for miss in underestimates:
+                                    st.write(f"• **{miss['team']}**: {miss['predicted']:.1f} vs {miss['actual']:.1f} ({miss['miss']:+.1f})")
+                                
+                                st.markdown("**📊 System Performance**")
+                                biases = comparison_analysis['systematic_biases']
+                                st.write(f"• **Teams Overestimated**: {biases['overestimate_count']}/32")
+                                st.write(f"• **Teams Underestimated**: {biases['underestimate_count']}/32")
+                                st.write(f"• **Large Misses (>50 pts)**: {len(biases['large_overestimates']) + len(biases['large_underestimates'])}")
+                        
+                        # Visualization of rating differences
+                        st.subheader("📈 Rating Difference Visualization")
+                        
+                        viz_col1, viz_col2 = st.columns(2)
+                        
+                        with viz_col1:
+                            # Scatter plot of current vs 2024 ratings
+                            fig_scatter = px.scatter(
+                                side_by_side,
+                                x='Elo_2024_Final',
+                                y='Elo_Rating',
+                                hover_name='Team',
+                                title="Current ELO vs 2024 Final ELO",
+                                labels={
+                                    'Elo_2024_Final': '2024 Final ELO',
+                                    'Elo_Rating': 'Current ELO Rating'
+                                },
+                                color='Playoff_2024',
+                                color_discrete_map={True: FF_COLORS['success'], False: FF_COLORS['danger']}
+                            )
+                            
+                            # Add perfect prediction line
+                            min_elo = min(side_by_side['Elo_2024_Final'].min(), side_by_side['Elo_Rating'].min())
+                            max_elo = max(side_by_side['Elo_2024_Final'].max(), side_by_side['Elo_Rating'].max())
+                            
+                            fig_scatter.add_trace(go.Scatter(
+                                x=[min_elo, max_elo], 
+                                y=[min_elo, max_elo],
+                                mode='lines',
+                                line=dict(dash='dash', color='gray'),
+                                name='Perfect Prediction',
+                                showlegend=True
+                            ))
+                            
+                            fig_scatter.update_layout(height=500)
+                            st.plotly_chart(fig_scatter, use_container_width=True)
+                        
+                        with viz_col2:
+                            # Rating difference distribution
+                            fig_hist = px.histogram(
+                                side_by_side,
+                                x='Rating_Change',
+                                nbins=20,
+                                title="Distribution of Rating Differences",
+                                labels={
+                                    'Rating_Change': 'Rating Difference (Current - 2024 Final)',
+                                    'count': 'Number of Teams'
+                                }
+                            )
+                            
+                            fig_hist.add_vline(x=0, line_dash="dash", line_color="red", 
+                                             annotation_text="Perfect Prediction")
+                            fig_hist.update_layout(height=500)
+                            st.plotly_chart(fig_hist, use_container_width=True)
+                        
+                        # Calibration improvement suggestions
+                        st.subheader("💡 Calibration Improvement Suggestions")
+                        
+                        suggestions = []
+                        
+                        # Analyze systematic biases
+                        large_overestimates = comparison_analysis['systematic_biases']['large_overestimates']
+                        large_underestimates = comparison_analysis['systematic_biases']['large_underestimates']
+                        
+                        if len(large_overestimates) > 0:
+                            suggestions.append(f"**Reduce preseason boosts** for: {', '.join(large_overestimates)}")
+                        
+                        if len(large_underestimates) > 0:
+                            suggestions.append(f"**Increase preseason adjustments** for: {', '.join(large_underestimates)}")
+                        
+                        if comparison_analysis['systematic_biases']['mean_bias'] > 20:
+                            suggestions.append("**System tends to overestimate** - consider reducing overall preseason adjustments")
+                        elif comparison_analysis['systematic_biases']['mean_bias'] < -20:
+                            suggestions.append("**System tends to underestimate** - consider increasing preseason adjustments")
+                        
+                        if rmse > 60:
+                            suggestions.append("**High prediction error** - review preseason adjustment methodology")
+                        elif rmse < 30:
+                            suggestions.append("**Excellent prediction accuracy** - current calibration is very good")
+                        
+                        for suggestion in suggestions:
+                            st.write(f"• {suggestion}")
+                        
+                        if not suggestions:
+                            st.success("🎯 **Calibration looks good!** No major systematic issues detected.")
+                    
+                    except Exception as e:
+                        st.error(f"Error generating calibration report: {e}")
+                        st.write("This may indicate missing 2024 data or calibration module issues.")
+            
+            # Educational content about calibration
+            st.markdown("---")
+            st.markdown("### 📚 Understanding ELO Calibration")
+            st.markdown("""
+            **Calibration** measures how well our preseason ELO ratings predicted the actual 2024 season outcomes:
+            
+            - **RMSE (Root Mean Square Error)**: Average prediction error across all teams. Lower is better.
+            - **Mean Bias**: Whether we systematically over/underestimate. Should be close to 0.
+            - **Rating Differences**: How far off each team prediction was from reality.
+            - **Playoff Accuracy**: How well high ratings predicted playoff success.
+            
+            **Good Calibration Signs:**
+            - RMSE below 50 points
+            - Mean bias between -10 and +10
+            - Most teams in 'Excellent' or 'Good' prediction quality
+            - High playoff prediction accuracy (>70%)
+            """)
     
     except ImportError as e:
         st.error("❌ ELO Rating System Not Available")
