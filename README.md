@@ -25,11 +25,12 @@ A comprehensive system for analyzing fantasy football draft strategies using 202
 
 ### **Method 1: Interactive Dashboard (Recommended)**
 ```bash
-# Navigate to project directory
-cd "C:\Docs\_AI Python Projects\Fantasy Football 2025"
+# Clone the repository
+git clone https://github.com/JoshPB21/fantasy-football-2025.git
+cd fantasy-football-2025
 
 # Install required packages
-pip install streamlit plotly pandas numpy flask flask-cors
+pip install -r requirements.txt
 
 # Launch the dashboard
 cd backend
@@ -39,9 +40,6 @@ Your browser will open to `http://localhost:8501` with the full interactive dash
 
 ### **Method 2: Quick Demo**
 ```bash
-# Navigate to project directory
-cd "C:\Docs\_AI Python Projects\Fantasy Football 2025"
-
 # Run comprehensive demo
 python demo.py
 ```
@@ -49,13 +47,43 @@ This shows all key insights directly in your terminal.
 
 ### **Method 3: Flask Web App**
 ```bash
-# Navigate to backend directory
-cd "C:\Docs\_AI Python Projects\Fantasy Football 2025\backend"
-
 # Launch Flask app
+cd backend
 python app.py
 ```
 Then open `http://localhost:5000` in your browser.
+
+## 🔧 Development Setup
+
+This project uses a protected development workflow. See [CONTRIBUTING.md](CONTRIBUTING.md) for detailed development guidelines.
+
+### Quick Development Start
+```bash
+# Clone and setup
+git clone https://github.com/JoshPB21/fantasy-football-2025.git
+cd fantasy-football-2025
+pip install -r requirements.txt
+
+# Switch to development branch
+git checkout develop
+python demo.py  # Test everything works
+```
+
+### Creating New Features
+```bash
+# Create feature branch from develop
+git checkout develop
+git pull origin develop
+git checkout -b feature/your-feature-name
+
+# Make changes, test, commit
+python demo.py  # Always test before committing
+git add .
+git commit -m "Add your feature description"
+git push -u origin feature/your-feature-name
+```
+
+Then create a Pull Request from your feature branch to `develop`.
 
 ## 📊 Data Sources
 
