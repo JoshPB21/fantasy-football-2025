@@ -3791,8 +3791,12 @@ elif page == "ELO Ratings":
                         'Actual_Rate': 'Actual Win Rate'
                     }
                 )
-                fig_calibration.add_line(x=[0, 1], y=[0, 1], line_dash="dash", 
-                                       line_color="red", name="Perfect Calibration")
+                fig_calibration.add_trace(go.Scatter(
+                    x=[0, 1], y=[0, 1], 
+                    mode='lines',
+                    line=dict(dash='dash', color='red'),
+                    name="Perfect Calibration"
+                ))
                 fig_calibration.update_layout(height=400)
                 st.plotly_chart(fig_calibration, use_container_width=True)
             
